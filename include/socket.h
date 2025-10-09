@@ -28,7 +28,7 @@
 #include <chrono>
 #include <memory>
 
-#ifdef __NDS__
+#if 0
 struct pollfd
 {
 	int fd;
@@ -46,7 +46,8 @@ extern "C" int poll (pollfd *fds_, nfds_t nfds_, int timeout_);
 #define POLLERR (1 << 3)
 #define POLLHUP (1 << 4)
 #else
-#include <poll.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
 #endif
 
 class Socket;

@@ -49,9 +49,17 @@ bool s_backBuffer = false;
 bool s_backlight = true;
 }
 
+extern "C" {
+extern const char* status_string;
+const char* status_string = "";
+}
+
+struct in_addr ip, gateway, mask, dns1, dns2;
 bool platform::networkVisible ()
 {
-	switch (Wifi_AssocStatus ())
+	int status = Wifi_AssocStatus ();
+	status_string = ASSOCSTATUS_STRINGS[status];
+	switch (status)
 	{
 	case ASSOCSTATUS_DISCONNECTED:
 		s_addr.s_addr = 0;
@@ -66,7 +74,7 @@ bool platform::networkVisible ()
 
 	case ASSOCSTATUS_ASSOCIATED:
 		if (!s_addr.s_addr)
-			s_addr = Wifi_GetIPInfo (nullptr, nullptr, nullptr, nullptr);
+			s_addr = Wifi_GetIPInfo (&gateway, &mask, &dns1, &dns2);
 		return true;
 	}
 
@@ -77,7 +85,7 @@ bool platform::networkAddress (SockAddr &addr_)
 {
 	sockaddr_in addr;
 	addr.sin_family = AF_INET;
-	addr.sin_addr   = Wifi_GetIPInfo (nullptr, nullptr, nullptr, nullptr);
+	addr.sin_addr   = Wifi_GetIPInfo (&gateway, &mask, &dns1, &dns2);
 
 	addr_ = addr;
 	return true;
@@ -85,7 +93,14 @@ bool platform::networkAddress (SockAddr &addr_)
 
 bool platform::init ()
 {
-	fatInitDefault ();
+	bool a = fatInitDefault ();
+	(void)a;
+    // if(!nandInit(true))
+    {
+        // printf("Nand init failed\n");
+        // wait_forever();
+    }
+	// chdir("nand2:/");
 	defaultExceptionHandler ();
 
 	// turn off unused arm7 hardware
@@ -109,19 +124,27 @@ bool platform::init ()
 	consoleSetWindow (&g_logConsole, 0, 1, 32, 23);
 	consoleSetWindow (&g_sessionConsole, 0, 0, 32, 24);
 
-	consoleDebugInit (DebugDevice_NOCASH);
-	std::setvbuf (stderr, nullptr, _IONBF, 0);
+	// consoleDebugInit (DebugDevice_NOCASH);
+	// std::setvbuf (stderr, nullptr, _IONBF, 0);
 
-	Wifi_InitDefault (INIT_ONLY);
+	Wifi_InitDefault (INIT_ONLY | WIFI_ATTEMPT_DSI_MODE );
+	for(int i = 0; i < 30; ++i)
+		cothread_yield_irq(IRQ_VBLANK);
+	Wifi_EnableWifi();
+	for(int i = 0; i < 30; ++i)
+		cothread_yield_irq(IRQ_VBLANK);
 	Wifi_AutoConnect ();
+	for(int i = 0; i < 30; ++i)
+		cothread_yield_irq(IRQ_VBLANK);
 
 	return true;
 }
 
 bool platform::loop ()
 {
-	if (!pmMainLoop ())
-		return false;
+	// if (!pmMainLoop ())
+		// return false;
+	// Wifi_EnableWifi();
 
 	scanKeys ();
 
@@ -147,7 +170,7 @@ void platform::render ()
 	g_logConsole.fontBgMap     = g_statusConsole.fontBgMap;
 	g_sessionConsole.fontBgMap = bgGetMapPtr (g_sessionConsole.bgId);
 
-	swiWaitForVBlank ();
+	cothread_yield_irq(IRQ_VBLANK);
 
 	// point maps to back buffer to draw on next frame
 	bgInit (0, BgType_Text4bpp, BgSize_T_256x256, 4 + s_backBuffer, 0);

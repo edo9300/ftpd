@@ -30,6 +30,10 @@
  * SUCH DAMAGE.
  */
 
+#if defined(__NDS__) || defined(__3DS__) || defined(__SWITCH__)
+#define lstat stat
+#endif
+
 #ifdef __CYGWIN__
 #define _NO_GLOB	/* Cygwin provides its own glob. */
 #endif
