@@ -247,6 +247,10 @@ FtpServer::FtpServer (UniqueFtpConfig config_)
 #endif
 }
 
+extern "C" {
+extern const char* status_string;
+}
+
 void FtpServer::draw ()
 {
 #ifdef __NDS__
@@ -263,10 +267,9 @@ void FtpServer::draw ()
 			std::sprintf (port, ":%u", m_socket->sockName ().port ());
 
 		consoleSelect (&g_statusConsole);
-		std::printf ("\x1b[0;0H\x1b[32;1m%s \x1b[36;1m%s%s",
+		std::printf ("\x1b[0;0H\x1b[31;1m%s \x1b[36;1m%s",
 		    STATUS_STRING,
-		    m_socket ? m_socket->sockName ().name () : "Waiting on WiFi",
-		    m_socket ? port : "");
+		    status_string);
 
 #ifndef __NDS__
 		char timeBuffer[16];

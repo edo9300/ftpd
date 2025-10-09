@@ -40,9 +40,9 @@
 #include <type_traits>
 #include <utility>
 
-#if defined(__NDS__) || defined(__3DS__) || defined(__SWITCH__)
-#define getline __getline
-#endif
+// #if defined(__NDS__) || defined(__3DS__) || defined(__SWITCH__)
+// #define getline __getline
+// #endif
 
 std::string fs::printSize (std::uint64_t const size_)
 {

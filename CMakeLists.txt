@@ -46,7 +46,7 @@ target_include_directories(${FTPD_TARGET} PRIVATE ${gsl_SOURCE_DIR}/include)
 target_link_libraries(${FTPD_TARGET} PRIVATE ZLIB::ZLIB)
 
 if(NINTENDO_SWITCH OR NINTENDO_3DS OR NINTENDO_DS)
-	dkp_target_generate_symbol_list(${FTPD_TARGET})
+	# dkp_target_generate_symbol_list(${FTPD_TARGET})
 endif()
 
 target_compile_features(${FTPD_TARGET} PRIVATE cxx_std_20)
@@ -324,9 +324,11 @@ elseif(NINTENDO_3DS)
 		ROMFS ${PROJECT_NAME}_romfs
 	)
 elseif(NINTENDO_DS)
+include_directories("/mnt/r/dswifi/include")
+# link_directories("/mnt/r/dswifi/lib")
 	target_link_libraries(${FTPD_TARGET} PRIVATE
-		dswifi9
-		fat
+		"/mnt/r/dswifi/lib/libdswifi9.a"
+		# fat
 	)
 
 	target_sources(${FTPD_TARGET} PRIVATE
@@ -338,6 +340,7 @@ elseif(NINTENDO_DS)
 		SUBTITLE1 "v${PROJECT_VERSION}${FTPD_PATCH}"
 		SUBTITLE2 "(c) 2026 mtheall"
 		ICON nds/icon.bmp
+		ARM7 "${BLOCKSDS}/sys/arm7/main_core/arm7_dswifi_maxmod.elf"
 	)
 else()
 	find_package(PkgConfig REQUIRED)

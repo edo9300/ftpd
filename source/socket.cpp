@@ -25,7 +25,7 @@
 #include "log.h"
 
 #include <fcntl.h>
-#include <sys/ioctl.h>
+// #include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -223,6 +223,7 @@ bool Socket::setNonBlocking (bool const nonBlocking_)
 
 bool Socket::setReuseAddress (bool const reuse_)
 {
+	// return true;
 	int const reuse = reuse_;
 	if (::setsockopt (m_fd, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof (reuse)) != 0)
 	{
@@ -414,7 +415,7 @@ int Socket::poll (PollInfo *const info_,
 	return rc;
 }
 
-#ifdef __NDS__
+#if 0
 extern "C" int poll (pollfd *const fds_, nfds_t const nfds_, int const timeout_)
 {
 	fd_set readFds;
