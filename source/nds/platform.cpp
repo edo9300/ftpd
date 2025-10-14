@@ -63,7 +63,7 @@ bool platform::networkVisible ()
 	{
 	case ASSOCSTATUS_DISCONNECTED:
 		s_addr.s_addr = 0;
-		Wifi_AutoConnect ();
+		// Wifi_AutoConnect ();
 		break;
 
 	case ASSOCSTATUS_SEARCHING:
