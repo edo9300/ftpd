@@ -337,10 +337,11 @@ elseif(NINTENDO_3DS)
 		ROMFS ${PROJECT_NAME}_romfs
 	)
 elseif(NINTENDO_DS)
-include_directories("/mnt/r/dswifi/include")
-# link_directories("/mnt/r/dswifi/lib")
+	include_directories("/opt/wonderful/thirdparty/blocksds/core/libs/dswifi/include")
+	# link_directories("/mnt/r/dswifi/lib")
 	target_link_libraries(${FTPD_TARGET} PRIVATE
-		"/mnt/r/dswifi/lib/libdswifi9.a"
+		#"/mnt/r/dswifi/lib/libdswifi9.a"
+		"/opt/wonderful/thirdparty/blocksds/core/libs/dswifi/lib/libdswifi9.a"
 		# fat
 	)
 

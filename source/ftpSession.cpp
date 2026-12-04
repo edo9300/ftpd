@@ -1194,8 +1194,8 @@ int FtpSession::fillDirent (stat_t const &st_, std::string_view const path_, cha
 #else
 		char owner[32];
 		char group[32];
-		std::sprintf (owner, "%d", st_.st_uid);
-		std::sprintf (group, "%d", st_.st_gid);
+		std::sprintf (owner, "%d", (int)st_.st_uid);
+		std::sprintf (group, "%d", (int)st_.st_gid);
 #endif
 		// perms nlinks owner group size
 		auto rc = std::snprintf (&buffer[pos],
