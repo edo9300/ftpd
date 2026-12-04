@@ -5,7 +5,7 @@
 // - Deflate transmission mode for FTP
 //   (https://tools.ietf.org/html/draft-preston-ftpext-deflate-04)
 //
-// Copyright (C) 2024 Michael Theall
+// Copyright (C) 2026 Michael Theall
 //
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU General Public License as published by
@@ -39,6 +39,9 @@ using UniqueFtpConfig = std::unique_ptr<FtpConfig>;
 class FtpConfig
 {
 public:
+	/// \brief Default deflate level
+	constexpr static int DEFAULT_DEFLATE_LEVEL = 6;
+
 	~FtpConfig ();
 
 	/// \brief Create config
@@ -90,15 +93,18 @@ public:
 
 	/// \brief Set user
 	/// \param user_ User
-	void setUser (std::string user_);
+	/// \note Stops at the first null character
+	void setUser (std::string_view user_);
 
 	/// \brief Set password
 	/// \param pass_ Password
-	void setPass (std::string pass_);
+	/// \note Stops at the first null character
+	void setPass (std::string_view pass_);
 
 	/// \brief Set hostname
 	/// \param hostname_ Hostname
-	void setHostname (std::string hostname_);
+	/// \note Stops at the first null character
+	void setHostname (std::string_view hostname_);
 
 	/// \brief Set listen port
 	/// \param port_ Listen port

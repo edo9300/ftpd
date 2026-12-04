@@ -5,7 +5,7 @@
 // - Deflate transmission mode for FTP
 //   (https://tools.ietf.org/html/draft-preston-ftpext-deflate-04)
 //
-// Copyright (C) 2024 Michael Theall
+// Copyright (C) 2026 Michael Theall
 //
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU General Public License as published by
@@ -45,6 +45,8 @@
 #include <atomic>
 #include <cassert>
 #include <chrono>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <ctime>
 #include <mutex>
@@ -71,6 +73,11 @@ static_assert (SOCU_BUFFERSIZE % SOCU_ALIGN == 0);
 
 /// \brief Whether ndm:u is locked
 bool s_ndmuLocked = false;
+
+/// \brief AC event handle
+Handle s_acEventHandle = 0;
+/// \brief Whether AC event handle was signaled
+bool s_acEventSignaled = false;
 
 /// \brief Whether soc:u is active
 std::atomic_bool s_socuActive = false;
@@ -129,7 +136,7 @@ C3D_RenderTarget *s_bottom = nullptr;
 void *s_depthStencil = nullptr;
 
 /// \brief Texture atlas
-C3D_Tex s_gfxTexture;
+std::unique_ptr<ImTextureData> s_gfxTexture;
 /// \brief Texture atlas metadata
 Tex3DS_Texture s_gfxT3x;
 
@@ -182,25 +189,74 @@ bool getNetworkVisibility ()
 	// serialize ac:u access from multiple threads
 	auto const lock = std::scoped_lock (s_acuFence);
 
-	// get wifi status
-	static std::uint32_t lastWifi = 0;
-	static Result lastResult      = 0;
-
-	std::uint32_t wifi = 0;
-	auto const result  = ACU_GetWifiStatus (&wifi);
-	if (result != lastResult)
-		info ("ACU_GetWifiStatus: result 0x%lx -> 0x%lx\n", lastResult, result);
-	lastResult = result;
-
-	if (R_SUCCEEDED (result))
+	if (!s_acEventSignaled)
 	{
-		if (wifi != lastWifi)
-			info ("ACU_GetWifiStatus: wifi 0x%lx -> 0x%lx\n", lastWifi, wifi);
-		lastWifi = wifi;
+		if (!s_acEventHandle)
+		{
+			Result result;
+			if (R_FAILED (result = svcCreateEvent (&s_acEventHandle, RESET_STICKY)))
+			{
+				error ("svcCreateEvent(acEventHandle): result 0x%lx\n", result);
+				return false;
+			}
+
+			acuConfig config;
+			if (R_FAILED (result = ACU_CreateDefaultConfig (&config)))
+			{
+				error ("ACU_CreateDefaultConfig: result 0x%lx\n", result);
+				return false;
+			}
+
+			if (R_FAILED (result = ACU_SetNetworkArea (&config, 2)))
+			{
+				error ("ACU_SetNetworkArea: result 0x%lx\n", result);
+				return false;
+			}
+
+			if (R_FAILED (result = ACU_SetAllowApType (&config, static_cast<u8> (AC_AP_TYPE_ALL))))
+			{
+				error ("ACU_SetAllowApType: result 0x%lx\n", result);
+				return false;
+			}
+
+			if (R_FAILED (result = ACU_SetRequestEulaVersion (&config)))
+			{
+				error ("ACU_SetRequestEulaVersion: result 0x%lx\n", result);
+				return false;
+			}
+
+			if (R_FAILED (result = ACU_ConnectAsync (&config, s_acEventHandle)))
+			{
+				error ("ACU_ConnectAsync: result 0x%lx\n", result);
+				return false;
+			}
+		}
+		else
+		{
+			auto const result = svcWaitSynchronization (s_acEventHandle, 0);
+			if (result == MAKERESULT (RL_INFO, RS_STATUSCHANGED, RM_OS, RD_TIMEOUT))
+				return false;
+
+			if (R_FAILED (result))
+			{
+				error ("svcWaitSynchronization(acEventHandle): result 0x%lx\n", result);
+				return false;
+			}
+
+			s_acEventSignaled = true;
+			svcCloseHandle (s_acEventHandle);
+			s_acEventHandle = 0;
+		}
 	}
 
+	// get wifi status
+	std::uint32_t wifi = 0;
+	auto const result  = ACU_GetWifiStatus (&wifi);
 	if (R_FAILED (result) || !wifi)
 	{
+		if (R_FAILED (result))
+			error ("ACU_GetWifiStatus: result 0x%lx\n", result);
+
 #ifdef CLASSIC
 		s_addr = 0;
 #endif
@@ -285,11 +341,11 @@ void drawLogo ()
 
 	// draw to top screen
 	drawList->AddCallback (&imgui::citro3d::setZ, std::bit_cast<void *> (-5.0f));
-	drawList->AddImage (&s_gfxTexture, ImVec2 (x1, y1), ImVec2 (x2, y2), uv1, uv2);
+	drawList->AddImage (s_gfxTexture->GetTexRef (), ImVec2 (x1, y1), ImVec2 (x2, y2), uv1, uv2);
 	drawList->AddCallback (&imgui::citro3d::setZ, std::bit_cast<void *> (0.0f));
 
 	// draw to bottom screen
-	drawList->AddImage (&s_gfxTexture,
+	drawList->AddImage (s_gfxTexture->GetTexRef (),
 	    ImVec2 (x1, y1 + screenHeight * 0.5f),
 	    ImVec2 (x2, y2 + screenHeight * 0.5f),
 	    uv1,
@@ -371,7 +427,7 @@ void drawBubbles (ImDrawList *const drawList_, std::span<Bubble> const bubbles_,
 		    bubble.x + 100.0f * bubble.scale * std::sin (bubble.z + bubble.y / 40.0f), bubble.y);
 		auto const p2 = ImVec2 (p1.x + width, p1.y + height);
 
-		drawList_->AddImage (&s_gfxTexture, p1, p2, uv1, uv2);
+		drawList_->AddImage (s_gfxTexture->GetTexRef (), p1, p2, uv1, uv2);
 	}
 
 	if (lastZ != 0.0f)
@@ -457,7 +513,7 @@ void drawStatus ()
 
 	// draw battery icon
 	ImGui::GetForegroundDrawList ()->AddImage (
-	    &s_gfxTexture, p1, p2, uv1, uv2, ImGui::GetColorU32 (ImGuiCol_Text));
+	    s_gfxTexture->GetTexRef (), p1, p2, uv1, uv2, ImGui::GetColorU32 (ImGuiCol_Text));
 
 	// get wifi strength
 	auto const wifiStrength = osGetWifiStrength ();
@@ -477,7 +533,7 @@ void drawStatus ()
 
 	// draw wifi icon
 	ImGui::GetForegroundDrawList ()->AddImage (
-	    &s_gfxTexture, p3, p4, uv3, uv4, ImGui::GetColorU32 (ImGuiCol_Text));
+	    s_gfxTexture->GetTexRef (), p3, p4, uv3, uv4, ImGui::GetColorU32 (ImGuiCol_Text));
 
 	// draw current timestamp
 	char timeBuffer[16];
@@ -569,11 +625,18 @@ bool platform::init ()
 		if (!file.open ("romfs:/gfx.t3x"))
 			svcBreak (USERBREAK_PANIC);
 
-		s_gfxT3x = Tex3DS_TextureImportStdio (file, &s_gfxTexture, nullptr, false);
+		C3D_Tex imported{};
+		s_gfxT3x = Tex3DS_TextureImportStdio (file, &imported, nullptr, true);
 		if (!s_gfxT3x)
 			svcBreak (USERBREAK_PANIC);
 
-		C3D_TexSetFilter (&s_gfxTexture, GPU_LINEAR, GPU_LINEAR);
+		if (imported.fmt != GPU_RGBA8)
+		{
+			std::fprintf (stderr, "3DS graphics atlas must use RGBA8\n");
+			std::abort ();
+		}
+
+		s_gfxTexture = imgui::citro3d::importTexture (&imported);
 	}
 
 	auto &io    = ImGui::GetIO ();
@@ -585,6 +648,9 @@ bool platform::init ()
 	// citro3d logo doesn't quite show with the default transparency
 	style.Colors[ImGuiCol_WindowBg].w = 0.8f;
 	style.ScaleAllSizes (0.5f);
+
+	// ImGui's navigation cursor extends four pixels beyond each widget, even at half scale.
+	style.ItemSpacing.y = 4.0f;
 #endif
 
 	return true;
@@ -697,7 +763,7 @@ void platform::exit ()
 
 	// free graphics
 	Tex3DS_TextureFree (s_gfxT3x);
-	C3D_TexDelete (&s_gfxTexture);
+	s_gfxTexture.reset ();
 
 	// free render targets
 	C3D_RenderTargetDelete (s_bottom);

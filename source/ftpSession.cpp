@@ -5,7 +5,7 @@
 // - Deflate transmission mode for FTP
 //   (https://tools.ietf.org/html/draft-preston-ftpext-deflate-04)
 //
-// Copyright (C) 2024 Michael Theall
+// Copyright (C) 2026 Michael Theall
 //
 // This program is free software: you can redistribute it and/or modify
 // it under the terms of the GNU General Public License as published by
@@ -48,6 +48,7 @@
 #include <cstring>
 #include <ctime>
 #include <mutex>
+#include <numeric>
 #include <string>
 using namespace std::chrono_literals;
 
@@ -304,6 +305,103 @@ std::string buildResolvedPath (std::string_view const cwd_, std::string_view con
 {
 	return resolvePath (buildPath (cwd_, args_));
 }
+
+/// \brief Encode local text as NVT-ASCII
+/// \param source_ Source buffer
+/// \param destination_ Destination buffer
+bool encodeAscii (IOBuffer &source_, IOBuffer &destination_)
+{
+	// ensure we have enough space in the destination buffer
+	auto const input = source_.usedSpan<char> ();
+
+	auto const outputSize = std::accumulate (
+	    std::begin (input), std::end (input), 0u, [] (std::size_t const acc_, char const c_) {
+		    return acc_ + (c_ == '\r' || c_ == '\n' ? 2u : 1u);
+	    });
+
+	if (destination_.freeSize () < outputSize)
+	{
+		errno = ENOMEM;
+		return false;
+	}
+
+	// encode ASCII to NVT-ASCII
+	auto out = destination_.freeArea ();
+	for (auto const &c : input)
+	{
+		if (c == '\r') // convert CR to CRNUL
+		{
+			*out++ = '\r';
+			*out++ = '\0';
+		}
+		else if (c == '\n') // convert LF to CRLF
+		{
+			*out++ = '\r';
+			*out++ = '\n';
+		}
+		else
+			*out++ = c;
+	}
+
+	destination_.markUsed (out - destination_.freeArea ());
+	source_.clear ();
+	return true;
+}
+
+/// \brief Decode NVT-ASCII into local text
+/// \param source_ Source buffer
+/// \param destination_ Destination buffer
+bool decodeAscii (IOBuffer &source_, IOBuffer &destination_)
+{
+	auto const input  = source_.usedSpan<char> ();
+	auto const output = destination_.freeSpan<char> ();
+
+	if (output.empty ())
+	{
+		errno = ENOMEM;
+		return false;
+	}
+
+	auto in  = std::begin (input);
+	auto out = std::begin (output);
+
+	auto const inEnd  = std::end (input);
+	auto const outEnd = std::end (output);
+
+	while (in < inEnd && out < outEnd)
+	{
+		auto const c = *in++;
+		if (c != '\r')
+		{
+			*out++ = c;
+			continue;
+		}
+
+		// if we encounter a CR at the end of the input, we need to backtrack and fetch more data
+		if (in == inEnd)
+		{
+			--in;
+			break;
+		}
+
+		// decode NVT-ASCII to ASCII
+		auto const next = *in++;
+		if (next == '\n')
+			*out++ = '\n';
+		else if (next == '\0')
+			*out++ = '\r';
+		else
+		{
+			errno = EILSEQ;
+			return false;
+		}
+	}
+
+	source_.markFree (in - std::begin (input));
+	destination_.markUsed (out - std::begin (output));
+
+	return true;
+}
 }
 
 ///////////////////////////////////////////////////////////////////////////
@@ -381,9 +479,11 @@ FtpSession::FtpSession (FtpConfig &config_, UniqueSocket commandSocket_)
       m_responseBuffer (RESPONSE_BUFFERSIZE),
       m_xferBuffer (XFER_BUFFERSIZE),
       m_zStreamBuffer (XFER_BUFFERSIZE),
+      m_asciiBuffer (XFER_BUFFERSIZE),
       m_zStream (nullptr, nullptr),
       m_authorizedUser (false),
       m_authorizedPass (false),
+      m_passwordPending (false),
       m_pasv (false),
       m_port (false),
       m_recv (false),
@@ -392,6 +492,7 @@ FtpSession::FtpSession (FtpConfig &config_, UniqueSocket commandSocket_)
       m_deflate (false),
       m_zFlushed (false),
       m_eof (false),
+      m_ascii (true),
       m_mlstType (true),
       m_mlstSize (true),
       m_mlstModify (true),
@@ -497,8 +598,11 @@ void FtpSession::draw ()
 		auto const rateString = fs::printSize (m_xferRate) + "/s";
 
 		ImGui::SameLine ();
-		ImGui::PlotLines (
-		    "", m_filePositionDeltas, IM_ARRAYSIZE (m_filePositionDeltas), 0, rateString.c_str ());
+		ImGui::PlotLines ("##transferRate",
+		    m_filePositionDeltas,
+		    IM_ARRAYSIZE (m_filePositionDeltas),
+		    0,
+		    rateString.c_str ());
 	}
 
 	ImGui::EndChild ();
@@ -617,7 +721,9 @@ bool FtpSession::poll (std::vector<UniqueFtpSession> const &sessions_)
 	{
 		if (session->m_commandSocket)
 		{
-			pollInfo.emplace_back (*session->m_commandSocket, POLLIN | POLLPRI, 0);
+			pollInfo.emplace_back (*session->m_commandSocket,
+			    session->m_quitState == QuitState::NONE ? POLLIN | POLLPRI : 0,
+			    0);
 			if (session->m_responseBuffer.usedSize () != 0)
 				pollInfo.back ().events |= POLLOUT;
 		}
@@ -755,6 +861,20 @@ bool FtpSession::poll (std::vector<UniqueFtpSession> const &sessions_)
 			}
 		}
 
+		if (session->m_commandSocket && session->m_quitState == QuitState::WAIT_TRANSFER &&
+		    session->m_state == State::COMMAND)
+		{
+			session->m_quitState = QuitState::WAIT_RESPONSE;
+			session->sendResponse ("221 Disconnecting\r\n");
+		}
+
+		if (session->m_commandSocket && session->m_quitState == QuitState::WAIT_RESPONSE &&
+		    session->m_responseBuffer.empty ())
+		{
+			session->closePasv ();
+			session->closeCommand ();
+		}
+
 		if (!handled && now - session->m_timestamp >= IDLE_TIMEOUT)
 		{
 			session->closeCommand ();
@@ -788,9 +908,9 @@ void FtpSession::setState (State const state_, bool const closePasv_, bool const
 			auto const lock = std::scoped_lock (m_lock);
 #endif
 
-			m_restartPosition = 0;
-			m_fileSize        = 0;
-			m_filePosition    = 0;
+			m_restartPosition.reset ();
+			m_fileSize     = 0;
+			m_filePosition = 0;
 
 			for (auto &pos : m_filePositionHistory)
 				pos = 0;
@@ -1032,7 +1152,7 @@ int FtpSession::fillDirent (stat_t const &st_, std::string_view const path_, cha
 		}
 
 		// size fact
-		if (m_mlstSize)
+		if (m_mlstSize && !S_ISDIR (st_.st_mode))
 		{
 			auto const rc = std::snprintf (&buffer[pos],
 			    size - pos,
@@ -1067,7 +1187,7 @@ int FtpSession::fillDirent (stat_t const &st_, std::string_view const path_, cha
 			if (size - pos < std::strlen (header))
 				return EAGAIN;
 
-			std::strcpy (&buffer[pos], header);
+			std::strncpy (&buffer[pos], header, size - pos);
 			pos += std::strlen (header);
 
 			// append permission
@@ -1167,7 +1287,7 @@ int FtpSession::fillDirent (stat_t const &st_, std::string_view const path_, cha
 		}
 
 		// make sure space precedes name
-		if (buffer[pos - 1] != ' ')
+		if (pos == 0 || buffer[pos - 1] != ' ')
 		{
 			if (pos >= size)
 				return EAGAIN;
@@ -1277,11 +1397,14 @@ int FtpSession::fillDirent (std::string const &path_, char const *type_)
 
 void FtpSession::xferFile (char const *const args_, XferFileMode const mode_)
 {
+	auto const restartPosition = m_restartPosition.value_or (0);
+
 	m_zFlushed = false;
 	m_eof      = false;
 
 	m_xferBuffer.clear ();
 	m_zStreamBuffer.clear ();
+	m_asciiBuffer.clear ();
 
 	if (m_deflate)
 	{
@@ -1352,26 +1475,26 @@ void FtpSession::xferFile (char const *const args_, XferFileMode const mode_)
 
 		m_file.setBufferSize (FILE_BUFFERSIZE);
 
-		if (m_restartPosition != 0)
+		if (restartPosition != 0)
 		{
-			if (m_file.seek (m_restartPosition, SEEK_SET) != 0)
+			if (m_file.seek (restartPosition, SEEK_SET) != 0)
 			{
 				sendResponse ("450 %s\r\n", std::strerror (errno));
 				return;
 			}
 		}
-
-		LOCKED (m_filePosition = m_restartPosition);
 	}
 	else
 	{
-		auto const append = mode_ == XferFileMode::APPE;
+		// RFC 3659: "If APPE (append) is permitted, it MUST act identically to STOR when a restart
+		// marker has been set."
+		auto const append = mode_ == XferFileMode::APPE && !m_restartPosition.has_value ();
 
-		char const *mode = "wb";
+		char const *mode = "wb"; // truncates
 		if (append)
-			mode = "ab";
-		else if (m_restartPosition != 0)
-			mode = "r+b";
+			mode = "ab"; // append mode
+		else if (restartPosition != 0)
+			mode = "r+b"; // write at offset without truncation
 
 		// open file in write mode
 		if (!m_file.open (path.c_str (), mode))
@@ -1384,18 +1507,29 @@ void FtpSession::xferFile (char const *const args_, XferFileMode const mode_)
 
 		m_file.setBufferSize (FILE_BUFFERSIZE);
 
-		// check if this had REST but not APPE
-		if (m_restartPosition != 0 && !append)
+		if (restartPosition != 0)
 		{
 			// seek to the REST offset
-			if (m_file.seek (m_restartPosition, SEEK_SET) != 0)
+			if (m_file.seek (restartPosition, SEEK_SET) != 0)
 			{
 				sendResponse ("450 %s\r\n", std::strerror (errno));
 				return;
 			}
 		}
+	}
 
-		LOCKED (m_filePosition = m_restartPosition);
+	{
+#ifndef __NDS__
+		auto const lock = std::scoped_lock (m_lock);
+#endif
+
+		// start progress and rate history at the resume offset for all file transfers
+		m_filePosition = restartPosition;
+
+		for (auto &pos : m_filePositionHistory)
+			pos = m_filePosition;
+
+		m_xferRate = -1.0f;
 	}
 
 	if (!m_port && !m_pasv)
@@ -1469,18 +1603,29 @@ void FtpSession::xferDir (char const *const args_, XferDirMode const mode_, bool
 
 	if (std::strlen (args_) > 0)
 	{
-		// work around broken clients that think LIST -a/-l is valid
-		auto const needWorkaround = workaround_ && args_[0] == '-' &&
-		                            (args_[1] == 'a' || args_[1] == 'l') &&
-		                            (args_[2] == '\0' || args_[2] == ' ');
+		// Prefer literal paths, but accept combined or separate LIST -a/-l options.
+		char const *workaroundArgs = nullptr;
+		if (workaround_)
+		{
+			auto args = args_;
+			while (*args == '-')
+			{
+				auto const end = args + 1 + std::strspn (args + 1, "al");
+				if (end == args + 1 || (*end != '\0' && *end != ' ' && *end != '\t'))
+					break;
+
+				args           = end + std::strspn (end, " \t");
+				workaroundArgs = args;
+			}
+		}
 
 		// an argument was provided
 		auto const path = buildResolvedPath (m_cwd, args_);
 		if (path.empty ())
 		{
-			if (needWorkaround)
+			if (workaroundArgs)
 			{
-				xferDir (args_ + 2 + (args_[2] == ' '), mode_, false);
+				xferDir (workaroundArgs, mode_, false);
 				return;
 			}
 
@@ -1492,9 +1637,9 @@ void FtpSession::xferDir (char const *const args_, XferDirMode const mode_, bool
 		stat_t st;
 		if (tzStat (path.c_str (), &st) != 0)
 		{
-			if (needWorkaround)
+			if (workaroundArgs)
 			{
-				xferDir (args_ + 2 + (args_[2] == ' '), mode_, false);
+				xferDir (workaroundArgs, mode_, false);
 				return;
 			}
 
@@ -1771,6 +1916,10 @@ void FtpSession::readCommand (int const events_)
 		    [] (auto const &lhs_, auto const &rhs_) { return compare (lhs_.first, rhs_) < 0; });
 
 		m_timestamp = std::time (nullptr);
+
+		if (compare (command, "PASS") != 0)
+			m_passwordPending = false;
+
 		if (it == std::end (handlers) || compare (it->first, command) != 0)
 		{
 			std::string response = "502 Invalid command \"";
@@ -1815,6 +1964,9 @@ void FtpSession::readCommand (int const events_)
 
 		m_commandBuffer.markFree (next - buffer);
 		m_commandBuffer.coalesce ();
+
+		if (m_quitState != QuitState::NONE || !m_commandSocket)
+			return;
 	}
 }
 
@@ -1823,6 +1975,9 @@ void FtpSession::writeResponse ()
 	auto const rc = m_commandSocket->write (m_responseBuffer);
 	if (rc <= 0)
 	{
+		if (rc < 0 && errno == EWOULDBLOCK)
+			return;
+
 		closeCommand ();
 		return;
 	}
@@ -2239,7 +2394,27 @@ bool FtpSession::retrieveTransfer ()
 			}
 
 			// we have sent all the data, so read some more
-			auto const rc = m_file.read (ioBuffer);
+			std::make_signed_t<std::size_t> rc;
+			if (m_ascii)
+			{
+				// we don't know what we will receive, so we limit the read size to worst-case
+				auto const maxSize = std::min (m_asciiBuffer.freeSize (), ioBuffer.freeSize () / 2);
+
+				rc = maxSize ? m_file.read (m_asciiBuffer.freeArea (), maxSize) : 0;
+				if (rc > 0)
+				{
+					m_asciiBuffer.markUsed (rc);
+					if (!encodeAscii (m_asciiBuffer, ioBuffer))
+					{
+						sendResponse ("451 %s\r\n", std::strerror (errno));
+						setState (State::COMMAND, true, true);
+						return false;
+					}
+				}
+			}
+			else
+				rc = m_file.read (ioBuffer);
+
 			if (rc < 0)
 			{
 				// failed to read data
@@ -2301,9 +2476,39 @@ bool FtpSession::retrieveTransfer ()
 
 bool FtpSession::storeTransfer ()
 {
-	if (m_xferBuffer.empty ())
+	if (m_ascii && !m_asciiBuffer.empty ())
 	{
-		m_xferBuffer.clear ();
+		if (!m_devZero)
+		{
+			auto const rc = m_file.write (m_asciiBuffer);
+			if (rc <= 0)
+			{
+				sendResponse (
+				    "426 %s\r\n", rc < 0 ? std::strerror (errno) : "Failed to write data");
+				setState (State::COMMAND, true, true);
+				return false;
+			}
+
+			LOCKED (m_filePosition += rc);
+		}
+		else
+		{
+			LOCKED (m_filePosition += m_asciiBuffer.usedSize ());
+			m_asciiBuffer.clear ();
+		}
+
+		return true;
+	}
+
+	auto const needsMoreAsciiInput =
+	    m_ascii && m_xferBuffer.usedSize () == 1 && m_xferBuffer.usedArea ()[0] == '\r';
+
+	if (m_xferBuffer.empty () || needsMoreAsciiInput)
+	{
+		if (needsMoreAsciiInput)
+			m_xferBuffer.coalesce ();
+		else
+			m_xferBuffer.clear ();
 
 		auto &ioBuffer = m_deflate ? m_zStreamBuffer : m_xferBuffer;
 
@@ -2313,8 +2518,22 @@ bool FtpSession::storeTransfer ()
 		if (m_deflate && !m_zFlushed && m_eof)
 			return inflateBuffer ();
 
+		if (needsMoreAsciiInput && (m_eof || (m_deflate && m_zFlushed)))
+		{
+			sendResponse ("426 Invalid ASCII representation\r\n");
+			setState (State::COMMAND, true, true);
+			return false;
+		}
+
 		if (m_eof && (m_deflate == m_zFlushed))
 		{
+			if (m_asciiBuffer.usedSize ())
+			{
+				sendResponse ("426 Invalid ASCII representation\r\n");
+				setState (State::COMMAND, true, true);
+				return false;
+			}
+
 			sendResponse ("226 OK\r\n");
 			setState (State::COMMAND, true, true);
 			return false;
@@ -2344,6 +2563,40 @@ bool FtpSession::storeTransfer ()
 
 		if (m_deflate)
 			return true;
+	}
+
+	if (m_ascii)
+	{
+		if (!decodeAscii (m_xferBuffer, m_asciiBuffer))
+		{
+			sendResponse ("426 Invalid ASCII representation\r\n");
+			setState (State::COMMAND, true, true);
+			return false;
+		}
+
+		if (m_asciiBuffer.empty ())
+			return true;
+
+		if (!m_devZero)
+		{
+			auto const rc = m_file.write (m_asciiBuffer);
+			if (rc <= 0)
+			{
+				sendResponse (
+				    "426 %s\r\n", rc < 0 ? std::strerror (errno) : "Failed to write data");
+				setState (State::COMMAND, true, true);
+				return false;
+			}
+
+			LOCKED (m_filePosition += rc);
+		}
+		else
+		{
+			LOCKED (m_filePosition += m_asciiBuffer.usedSize ());
+			m_asciiBuffer.clear ();
+		}
+
+		return true;
 	}
 
 	if (!m_devZero)
@@ -2377,14 +2630,15 @@ void FtpSession::ABOR (char const *args_)
 
 	if (m_state == State::COMMAND)
 	{
-		sendResponse ("225 No transfer to abort\r\n");
+		setState (State::COMMAND, true, true);
+		sendResponse ("226 Abort successful\r\n");
 		return;
 	}
 
 	// abort the transfer
-	sendResponse ("225 Aborted\r\n");
-	sendResponse ("425 Transfer aborted\r\n");
 	setState (State::COMMAND, true, true);
+	sendResponse ("426 Transfer aborted\r\n");
+	sendResponse ("226 Abort successful\r\n");
 }
 
 void FtpSession::ALLO (char const *args_)
@@ -2486,6 +2740,7 @@ void FtpSession::FEAT (char const *args_)
 	              " MLST Type%s;Size%s;Modify%s;Perm%s;UNIX.mode%s;\r\n"
 	              " MODE Z\r\n"
 	              " PASV\r\n"
+	              " REST STREAM\r\n"
 	              " SIZE\r\n"
 	              " TVFS\r\n"
 	              " UTF8\r\n"
@@ -2526,8 +2781,6 @@ void FtpSession::LIST (char const *args_)
 
 void FtpSession::MDTM (char const *args_)
 {
-	(void)args_;
-
 	setState (State::COMMAND, false, false);
 
 	if (!authorized ())
@@ -2536,7 +2789,53 @@ void FtpSession::MDTM (char const *args_)
 		return;
 	}
 
-	sendResponse ("502 Command not implemented\r\n");
+	// build the path to stat
+	auto const path = buildResolvedPath (m_cwd, args_);
+	if (path.empty ())
+	{
+		sendResponse ("553 %s\r\n", std::strerror (errno));
+		return;
+	}
+
+	stat_t st;
+#ifdef __3DS__
+	{
+		std::uint64_t mtime = 0;
+		auto const rc       = archive_getmtime (path.c_str (), &mtime);
+		if (rc != 0)
+		{
+			error ("sdmc_getmtime %s 0x%lx\n", path.c_str (), rc);
+			sendResponse ("550 error 0x%lx\r\n", rc);
+			return;
+		}
+		else
+			st.st_mtime = mtime - FtpServer::tzOffset ();
+	}
+#else
+	auto const rc = ::lstat (path.c_str (), &st);
+	if (rc != 0)
+	{
+		sendResponse ("550 %s\r\n", std::strerror (errno));
+		return;
+	}
+#endif
+
+	// MDTM timestamps are reported in UTC
+	auto const tm = std::gmtime (&st.st_mtime);
+	if (!tm)
+	{
+		sendResponse ("550 Cannot convert modification time\r\n");
+		return;
+	}
+
+	char timestamp[15];
+	if (std::strftime (timestamp, sizeof (timestamp), "%Y%m%d%H%M%S", tm) != 14)
+	{
+		sendResponse ("550 Cannot format modification time\r\n");
+		return;
+	}
+
+	sendResponse ("213 %s\r\n", timestamp);
 }
 
 void FtpSession::MKD (char const *args_)
@@ -2565,7 +2864,10 @@ void FtpSession::MKD (char const *args_)
 	}
 
 	FtpServer::updateFreeSpace ();
-	sendResponse ("250 OK\r\n");
+	std::string response = "257 \"";
+	response += encodePath (path, true);
+	response += "\" directory created\r\n";
+	sendResponse (response);
 }
 
 void FtpSession::MLSD (char const *args_)
@@ -2682,15 +2984,19 @@ void FtpSession::OPTS (char const *args_)
 	}
 
 	// check MLST options
-	if (::strncasecmp (args_, "MLST ", 5) == 0)
+	if (::strncasecmp (args_, "MLST", 4) == 0 && (args_[4] == '\0' || args_[4] == ' '))
 	{
+		// reset MLST options
 		m_mlstType     = false;
 		m_mlstSize     = false;
 		m_mlstModify   = false;
 		m_mlstPerm     = false;
 		m_mlstUnixMode = false;
 
-		auto p = args_ + 5;
+		auto p = args_ + 4;
+		if (*p == ' ')
+			++p;
+
 		while (*p)
 		{
 			auto const match = [] (auto const &name_, auto const &arg_) {
@@ -2725,8 +3031,15 @@ void FtpSession::OPTS (char const *args_)
 		return;
 	}
 
-	if (::strncasecmp (args_, "MODE Z ", 7) == 0)
+	if (::strncasecmp (args_, "MODE Z", 6) == 0 && (args_[6] == '\0' || args_[6] == ' '))
 	{
+		if (args_[6] == '\0')
+		{
+			m_config.setDeflateLevel (FtpConfig::DEFAULT_DEFLATE_LEVEL);
+			sendResponse ("200 MODE Z settings reset to default\r\n");
+			return;
+		}
+
 		auto p = args_ + 7;
 
 		auto const nextWord = [] (char const *&p_) {
@@ -2785,7 +3098,14 @@ void FtpSession::PASS (char const *args_)
 {
 	setState (State::COMMAND, false, false);
 
-	m_authorizedPass = false;
+	if (!m_passwordPending)
+	{
+		sendResponse ("503 Send USER before PASS\r\n");
+		return;
+	}
+
+	m_authorizedPass  = false;
+	m_passwordPending = false;
 
 	std::string user;
 	std::string pass;
@@ -2956,6 +3276,12 @@ void FtpSession::PORT (char const *args_)
 		}
 		else
 		{
+			if (val > UINT8_MAX / 10)
+			{
+				sendResponse ("501 %s\r\n", std::strerror (EINVAL));
+				return;
+			}
+
 			val *= 10;
 			val += *p - '0';
 		}
@@ -3002,8 +3328,7 @@ void FtpSession::QUIT (char const *args_)
 {
 	(void)args_;
 
-	sendResponse ("221 Disconnecting\r\n");
-	closeCommand ();
+	m_quitState = QuitState::WAIT_TRANSFER;
 }
 
 void FtpSession::REST (char const *args_)
@@ -3013,6 +3338,12 @@ void FtpSession::REST (char const *args_)
 	if (!authorized ())
 	{
 		sendResponse ("530 Not logged in\r\n");
+		return;
+	}
+
+	if (*args_ == '\0')
+	{
+		sendResponse ("501 Missing restart offset\r\n");
 		return;
 	}
 
@@ -3035,6 +3366,12 @@ void FtpSession::REST (char const *args_)
 		}
 
 		pos += (*p - '0');
+	}
+
+	if (m_ascii && pos != 0)
+	{
+		sendResponse ("504 REST unavailable in ASCII mode\r\n");
+		return;
 	}
 
 	// set the restart offset
@@ -3315,11 +3652,24 @@ void FtpSession::SIZE (char const *args_)
 		return;
 	}
 
+	if (m_ascii)
+	{
+		sendResponse ("504 SIZE unavailable in ASCII mode\r\n");
+		return;
+	}
+
 	// build the path to stat
 	auto const path = buildResolvedPath (m_cwd, args_);
 	if (path.empty ())
 	{
 		sendResponse ("553 %s\r\n", std::strerror (errno));
+		return;
+	}
+
+	// an endless stream has no size to report
+	if (path == "/devZero")
+	{
+		sendResponse ("502 SIZE not supported for /devZero\r\n");
 		return;
 	}
 
@@ -3433,12 +3783,23 @@ void FtpSession::SYST (char const *args_)
 
 void FtpSession::TYPE (char const *args_)
 {
-	(void)args_;
-
 	setState (State::COMMAND, false, false);
 
-	// we always transfer in binary mode
-	sendResponse ("200 OK\r\n");
+	if (compare (args_, "A") == 0 || compare (args_, "A N") == 0)
+	{
+		m_ascii = true;
+		sendResponse ("200 OK\r\n");
+		return;
+	}
+
+	if (compare (args_, "I") == 0)
+	{
+		m_ascii = false;
+		sendResponse ("200 OK\r\n");
+		return;
+	}
+
+	sendResponse ("504 Unavailable\r\n");
 }
 
 void FtpSession::USER (char const *args_)
@@ -3446,6 +3807,7 @@ void FtpSession::USER (char const *args_)
 	setState (State::COMMAND, false, false);
 
 	m_authorizedUser = false;
+	m_authorizedPass = false;
 
 	std::string user;
 	std::string pass;
@@ -3463,10 +3825,12 @@ void FtpSession::USER (char const *args_)
 		m_authorizedUser = true;
 		if (pass.empty ())
 		{
+			m_authorizedPass = true;
 			sendResponse ("230 OK\r\n");
 			return;
 		}
 
+		m_passwordPending = true;
 		sendResponse ("331 Need password\r\n");
 		return;
 	}
