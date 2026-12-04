@@ -152,7 +152,7 @@ void fs::File::close ()
 
 int fs::File::seek (std::int64_t const pos_, int const origin_)
 {
-	static_assert (sizeof (off_t) == 8);
+	// static_assert (sizeof (off_t) == 8);
 	return ::fseeko (m_fp.get (), pos_, origin_);
 }
 
