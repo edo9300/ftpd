@@ -27,6 +27,7 @@
 #include <dswifi9.h>
 #include <fat.h>
 
+#include <pthread.h>
 #include <netinet/in.h>
 
 #include <cstring>
@@ -143,6 +144,12 @@ bool platform::init ()
 	return true;
 }
 
+std::string const &platform::hostname ()
+{
+	static std::string const hostname = "nintendods-ftpd";
+	return hostname;
+}
+
 bool platform::loop ()
 {
 	// if (!pmMainLoop ())
@@ -193,4 +200,96 @@ void platform::render ()
 void platform::exit ()
 {
 	powerOn (POWER_LCD);
+}
+
+///////////////////////////////////////////////////////////////////////////
+/// \brief Platform thread pimpl
+class platform::Thread::privateData_t
+{
+public:
+	privateData_t ()
+	{
+	}
+
+	/// \brief Parameterized constructor
+	/// \param func_ Thread entry point
+	privateData_t (std::function<void ()> &&func_) : thread (-1), func (std::move (func_))
+	{
+		pthread_create(&thread, NULL, (void* (*)(void *))(uintptr_t)&privateData_t::threadFunc, this);
+	}
+
+	/// \brief Underlying thread entry point
+	/// \param arg_ Thread pimpl object
+	static void threadFunc (void *const arg_)
+	{
+		// call passed-in entry point
+		auto const t = static_cast<privateData_t *> (arg_);
+		t->func ();
+	}
+
+	/// \brief Underlying thread
+	pthread_t thread = -1;
+	/// \brief Thread entry point
+	std::function<void ()> func;
+};
+
+///////////////////////////////////////////////////////////////////////////
+platform::Thread::~Thread () = default;
+
+platform::Thread::Thread () : m_d (new privateData_t ())
+{
+}
+
+platform::Thread::Thread (std::function<void ()> &&func_)
+    : m_d (new privateData_t (std::move (func_)))
+{
+}
+
+platform::Thread::Thread (Thread &&that_) : m_d (new privateData_t ())
+{
+	std::swap (m_d, that_.m_d);
+}
+
+platform::Thread &platform::Thread::operator= (Thread &&that_)
+{
+	std::swap (m_d, that_.m_d);
+	return *this;
+}
+
+void platform::Thread::join ()
+{
+	pthread_join(m_d->thread, NULL);
+}
+
+void platform::Thread::sleep (std::chrono::milliseconds const timeout_)
+{
+	usleep(timeout_.count() * 1000);
+}
+
+///////////////////////////////////////////////////////////////////////////
+
+/// \brief Platform mutex pimpl
+class platform::Mutex::privateData_t
+{
+public:
+	/// \brief Underlying mutex
+	pthread_mutex_t mutex;
+};
+
+///////////////////////////////////////////////////////////////////////////
+platform::Mutex::~Mutex () = default;
+
+platform::Mutex::Mutex () : m_d (new privateData_t ())
+{
+	pthread_mutex_init(&m_d->mutex, NULL);
+}
+
+void platform::Mutex::lock ()
+{
+	pthread_mutex_lock(&m_d->mutex);
+}
+
+void platform::Mutex::unlock ()
+{
+	pthread_mutex_unlock(&m_d->mutex);
 }

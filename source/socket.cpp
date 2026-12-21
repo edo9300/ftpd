@@ -28,6 +28,7 @@
 // #include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#include <netinet/in.h>
 
 #include <cassert>
 #include <cerrno>
@@ -43,13 +44,8 @@ Socket::~Socket ()
 	if (m_connected)
 		info ("Closing connection to [%s]:%u\n", m_peerName.name (), m_peerName.port ());
 
-#ifdef __NDS__
-	if (::closesocket (m_fd) != 0)
-		error ("closesocket: %s\n", std::strerror (errno));
-#else
 	if (::close (m_fd) != 0)
 		error ("close: %s\n", std::strerror (errno));
-#endif
 }
 
 Socket::Socket (int const fd_) : m_fd (fd_), m_listening (false), m_connected (false)
@@ -258,7 +254,6 @@ bool Socket::setSendBufferSize (std::size_t const size_)
 	return true;
 }
 
-#ifndef __NDS__
 bool Socket::joinMulticastGroup (SockAddr const &addr_, SockAddr const &iface_)
 {
 	ip_mreq group;
@@ -288,7 +283,6 @@ bool Socket::dropMulticastGroup (SockAddr const &addr_, SockAddr const &iface_)
 
 	return true;
 }
-#endif
 
 std::make_signed_t<std::size_t>
     Socket::read (void *const buffer_, std::size_t const size_, bool const oob_)

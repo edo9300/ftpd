@@ -113,7 +113,6 @@ struct steady_clock
 using steady_clock = std::chrono::steady_clock;
 #endif
 
-#ifndef __NDS__
 /// \brief Platform thread
 class Thread
 {
@@ -170,5 +169,5 @@ private:
 	/// \brief pimpl
 	std::unique_ptr<privateData_t> m_d;
 };
-#endif
+
 }

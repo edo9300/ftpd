@@ -90,6 +90,7 @@ target_sources(${FTPD_TARGET} PRIVATE
 	include/ftpSession.h
 	include/ioBuffer.h
 	include/log.h
+	include/mdns.h
 	include/platform.h
 	include/sockAddr.h
 	include/socket.h
@@ -100,16 +101,10 @@ target_sources(${FTPD_TARGET} PRIVATE
 	source/ioBuffer.cpp
 	source/log.cpp
 	source/main.cpp
+	source/mdns.cpp
 	source/sockAddr.cpp
 	source/socket.cpp
 )
-
-if(NOT NINTENDO_DS)
-	target_sources(${FTPD_TARGET} PRIVATE
-		source/mdns.cpp
-		include/mdns.h
-	)
-endif()
 
 if(NOT FTPD_CLASSIC AND NOT NINTENDO_DS)
 	target_include_directories(${FTPD_TARGET} PRIVATE ${imgui_SOURCE_DIR})
@@ -324,12 +319,9 @@ elseif(NINTENDO_3DS)
 		ROMFS ${PROJECT_NAME}_romfs
 	)
 elseif(NINTENDO_DS)
-	include_directories("/opt/wonderful/thirdparty/blocksds/core/libs/dswifi/include")
-	# link_directories("/mnt/r/dswifi/lib")
+	include_directories("/opt/blocksds/core/libs/dswifi/include")
 	target_link_libraries(${FTPD_TARGET} PRIVATE
-		#"/mnt/r/dswifi/lib/libdswifi9.a"
-		"/opt/wonderful/thirdparty/blocksds/core/libs/dswifi/lib/libdswifi9.a"
-		# fat
+		"/opt/blocksds/core/libs/dswifi/lib/libdswifi9.a"
 	)
 
 	target_sources(${FTPD_TARGET} PRIVATE

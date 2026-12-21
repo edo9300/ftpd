@@ -31,9 +31,7 @@
 #include "sockAddr.h"
 #include "socket.h"
 
-#ifndef __NDS__
 #include "mdns.h"
-#endif
 
 #ifdef __NDS__
 #include <dswifi9.h>
@@ -75,16 +73,12 @@ using statvfs_t = struct statvfs;
 #include <vector>
 using namespace std::chrono_literals;
 
-#ifdef __NDS__
-#define LOCKED(x) x
-#else
 #define LOCKED(x)                                                                                  \
 	do                                                                                             \
 	{                                                                                              \
 		auto const lock = std::scoped_lock (m_lock);                                               \
 		x;                                                                                         \
 	} while (0)
-#endif
 
 namespace
 {
@@ -96,10 +90,8 @@ auto const s_startTime = std::time (nullptr);
 int s_tzOffset = 0;
 #endif
 
-#ifndef __NDS__
 /// \brief Mutex for s_freeSpace
 platform::Mutex s_lock;
-#endif
 
 /// \brief Free space string
 std::string s_freeSpace;
@@ -210,9 +202,7 @@ FtpServer::~FtpServer ()
 {
 	m_quit = true;
 
-#ifndef __NDS__
 	m_thread.join ();
-#endif
 
 #ifndef CLASSIC
 	if (m_uploadLogCurl)
@@ -234,11 +224,9 @@ FtpServer::FtpServer (UniqueFtpConfig config_)
       m_hostnameSetting (m_config->hostname ())
 #endif
 {
-#ifndef __NDS__
 	mdns::setHostname (m_config->hostname ());
 
 	m_thread = platform::Thread (std::bind (&FtpServer::threadFunc, this));
-#endif
 
 #ifdef __3DS__
 	s64 tzOffsetMinutes;
@@ -253,16 +241,12 @@ extern const char* status_string;
 
 void FtpServer::draw ()
 {
-#ifdef __NDS__
-	loop ();
-#endif
-
 #ifdef CLASSIC
 	{
 		char port[7];
-#ifndef __NDS__
+
 		auto const lock = std::scoped_lock (m_lock);
-#endif
+
 		if (m_socket)
 			std::sprintf (port, ":%u", m_socket->sockName ().port ());
 
@@ -271,22 +255,19 @@ void FtpServer::draw ()
 		    STATUS_STRING,
 		    status_string);
 
-#ifndef __NDS__
 		char timeBuffer[16];
 		auto const now = std::time (nullptr);
 		std::strftime (timeBuffer, sizeof (timeBuffer), "%H:%M:%S", std::localtime (&now));
 
 		std::printf (" \x1b[37;1m%s", timeBuffer);
-#endif
 
 		std::fputs ("\x1b[K", stdout);
 		std::fflush (stdout);
 	}
 
 	{
-#ifndef __NDS__
 		auto const lock = std::scoped_lock (s_lock);
-#endif
+
 		if (!s_freeSpace.empty ())
 		{
 			consoleSelect (&g_statusConsole);
@@ -298,9 +279,8 @@ void FtpServer::draw ()
 	}
 
 	{
-#ifndef __NDS__
 		auto const lock = std::scoped_lock (m_lock);
-#endif
+
 		consoleSelect (&g_sessionConsole);
 		std::fputs ("\x1b[2J", stdout);
 		for (auto &session : m_sessions)
@@ -400,9 +380,7 @@ UniqueFtpServer FtpServer::create ()
 
 std::string FtpServer::getFreeSpace ()
 {
-#ifndef __NDS__
 	auto const lock = std::scoped_lock (s_lock);
-#endif
 	return s_freeSpace;
 }
 
@@ -418,9 +396,8 @@ void FtpServer::updateFreeSpace ()
 
 	auto freeSpace = fs::printSize (static_cast<std::uint64_t> (st.f_bsize) * st.f_bfree);
 
-#ifndef __NDS__
 	auto const lock = std::scoped_lock (s_lock);
-#endif
+
 	if (freeSpace != s_freeSpace)
 		s_freeSpace = std::move (freeSpace);
 }
@@ -446,9 +423,7 @@ void FtpServer::handleNetworkFound ()
 	std::uint16_t port;
 
 	{
-#ifndef __NDS__
 		auto const lock = m_config->lockGuard ();
-#endif
 		port = m_config->port ();
 	}
 
@@ -477,13 +452,11 @@ void FtpServer::handleNetworkFound ()
 
 	LOCKED (m_socket = std::move (socket));
 
-#ifndef __NDS__
 	socket = mdns::createSocket ();
 	if (!socket)
 		return;
 
 	LOCKED (m_mdnsSocket = std::move (socket));
-#endif
 }
 
 void FtpServer::handleNetworkLost ()
@@ -500,10 +473,8 @@ void FtpServer::handleNetworkLost ()
 		// destroy command socket
 		LOCKED (sock = std::move (m_socket));
 
-#ifndef __NDS__
 		// destroy mDNS socket
 		LOCKED (sock = std::move (m_mdnsSocket));
-#endif
 	}
 
 	info ("Stopped server at %s\n", m_name.c_str ());
@@ -528,9 +499,8 @@ void FtpServer::showMenu ()
 
 			if (ImGui::MenuItem ("Upload Log"))
 			{
-#ifndef __NDS__
 				auto const lock = std::scoped_lock (m_lock);
-#endif
+
 				if (!m_uploadLogCurlM)
 					m_uploadLogCurlM = curl_multi_init ();
 
@@ -592,9 +562,7 @@ void FtpServer::showMenu ()
 	{
 		if (!prevShowSettings)
 		{
-#ifndef __NDS__
 			auto const lock = m_config->lockGuard ();
-#endif
 
 			m_userSetting = m_config->user ();
 			m_userSetting.resize (32);
@@ -738,9 +706,7 @@ void FtpServer::showSettings ()
 			m_showSettings = false;
 			ImGui::CloseCurrentPopup ();
 
-#ifndef __NDS__
 			auto const lock = m_config->lockGuard ();
-#endif
 
 			m_config->setUser (m_userSetting);
 			m_config->setPass (m_passSetting);
@@ -767,9 +733,8 @@ void FtpServer::showSettings ()
 
 		if (save)
 		{
-#ifndef __NDS__
 			auto const lock = m_config->lockGuard ();
-#endif
+
 			if (!m_config->save (FTPDCONFIG))
 				error ("Failed to save config\n");
 		}
@@ -1036,19 +1001,15 @@ void FtpServer::loop ()
 		}
 	}
 
-#ifndef __NDS__
 	// poll mDNS socket
 	if (m_socket && m_mdnsSocket)
 		mdns::handleSocket (m_mdnsSocket.get (), m_socket->sockName ());
-#endif
 
 	{
 		std::vector<UniqueFtpSession> deadSessions;
 		{
 			// remove dead sessions
-#ifndef __NDS__
 			auto const lock = std::scoped_lock (m_lock);
-#endif
 			auto it = std::begin (m_sessions);
 			while (it != std::end (m_sessions))
 			{
@@ -1070,11 +1031,9 @@ void FtpServer::loop ()
 		if (!FtpSession::poll (m_sessions))
 			handleNetworkLost ();
 	}
-#ifndef __NDS__
 	// avoid busy polling in background thread
 	else
 		platform::Thread::sleep (16ms);
-#endif
 }
 
 void FtpServer::threadFunc ()

@@ -246,10 +246,8 @@ private:
 	/// \brief Transfer upload
 	bool storeTransfer ();
 
-#ifndef __NDS__
 	/// \brief Mutex
 	platform::Mutex m_lock;
-#endif
 
 	/// \brief FTP config
 	FtpConfig &m_config;

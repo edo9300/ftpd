@@ -98,13 +98,11 @@ private:
 	/// \brief Thread entry point
 	void threadFunc ();
 
-#ifndef __NDS__
 	/// \brief Thread
 	platform::Thread m_thread;
 
 	/// \brief Mutex
 	platform::Mutex m_lock;
-#endif
 
 	/// \brief Config
 	UniqueFtpConfig m_config;
@@ -112,10 +110,8 @@ private:
 	/// \brief Listen socket
 	UniqueSocket m_socket;
 
-#ifndef __NDS__
 	/// \brief mDNS socket
 	UniqueSocket m_mdnsSocket;
-#endif
 
 	/// \brief ImGui window name
 	std::string m_name;

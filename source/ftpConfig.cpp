@@ -189,12 +189,10 @@ UniqueFtpConfig FtpConfig::load (gsl::not_null<gsl::czstring> const path_)
 	return config;
 }
 
-#ifndef __NDS__
 std::scoped_lock<platform::Mutex> FtpConfig::lockGuard ()
 {
 	return std::scoped_lock<platform::Mutex> (m_lock);
 }
-#endif
 
 bool FtpConfig::save (gsl::not_null<gsl::czstring> const path_)
 {

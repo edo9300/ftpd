@@ -56,16 +56,12 @@ using namespace std::chrono_literals;
 #define lstat stat
 #endif
 
-#ifdef __NDS__
-#define LOCKED(x) x
-#else
 #define LOCKED(x)                                                                                  \
 	do                                                                                             \
 	{                                                                                              \
 		auto const lock = std::scoped_lock (m_lock);                                               \
 		x;                                                                                         \
 	} while (0)
-#endif
 
 namespace
 {
@@ -501,9 +497,8 @@ FtpSession::FtpSession (FtpConfig &config_, UniqueSocket commandSocket_)
       m_devZero (false)
 {
 	{
-#ifndef __NDS__
 		auto const lock = m_config.lockGuard ();
-#endif
+
 		if (m_config.user ().empty ())
 			m_authorizedUser = true;
 		if (m_config.pass ().empty ())
@@ -524,9 +519,8 @@ FtpSession::FtpSession (FtpConfig &config_, UniqueSocket commandSocket_)
 
 bool FtpSession::dead ()
 {
-#ifndef __NDS__
 	auto const lock = std::scoped_lock (m_lock);
-#endif
+
 	if (m_commandSocket || m_pasvSocket || m_dataSocket)
 		return false;
 
@@ -535,9 +529,7 @@ bool FtpSession::dead ()
 
 void FtpSession::draw ()
 {
-#ifndef __NDS__
 	auto const lock = std::scoped_lock (m_lock);
-#endif
 
 #ifdef CLASSIC
 	if (m_filePosition)
@@ -904,9 +896,7 @@ void FtpSession::setState (State const state_, bool const closePasv_, bool const
 	if (state_ == State::COMMAND)
 	{
 		{
-#ifndef __NDS__
 			auto const lock = std::scoped_lock (m_lock);
-#endif
 
 			m_restartPosition.reset ();
 			m_fileSize     = 0;
@@ -3111,9 +3101,8 @@ void FtpSession::PASS (char const *args_)
 	std::string pass;
 
 	{
-#ifndef __NDS__
 		auto const lock = m_config.lockGuard ();
-#endif
+
 		user = m_config.user ();
 		pass = m_config.pass ();
 	}
@@ -3531,9 +3520,7 @@ void FtpSession::SITE (char const *args_)
 	if (compare (command, "USER") == 0)
 	{
 		{
-#ifndef __NDS__
 			auto const lock = m_config.lockGuard ();
-#endif
 			m_config.setUser (std::string (arg));
 		}
 
@@ -3543,9 +3530,7 @@ void FtpSession::SITE (char const *args_)
 	else if (compare (command, "PASS") == 0)
 	{
 		{
-#ifndef __NDS__
 			auto const lock = m_config.lockGuard ();
-#endif
 			m_config.setPass (std::string (arg));
 		}
 
@@ -3557,9 +3542,7 @@ void FtpSession::SITE (char const *args_)
 		bool error = false;
 
 		{
-#ifndef __NDS__
 			auto const lock = m_config.lockGuard ();
-#endif
 			error = !m_config.setPort (arg);
 		}
 
@@ -3583,7 +3566,6 @@ void FtpSession::SITE (char const *args_)
 		sendResponse ("200 OK\r\n");
 		return;
 	}
-#ifndef __NDS__
 	else if (compare (command, "HOST") == 0)
 	{
 		{
@@ -3592,23 +3574,17 @@ void FtpSession::SITE (char const *args_)
 			mdns::setHostname (std::string (arg));
 		}
 	}
-
-#endif
 #ifdef __3DS__
 	else if (compare (command, "MTIME") == 0)
 	{
 		if (arg == "0")
 		{
-#ifndef __NDS__
 			auto const lock = m_config.lockGuard ();
-#endif
 			m_config.setGetMTime (false);
 		}
 		else if (arg == "1")
 		{
-#ifndef __NDS__
 			auto const lock = m_config.lockGuard ();
-#endif
 			m_config.setGetMTime (true);
 		}
 		else
@@ -3623,9 +3599,7 @@ void FtpSession::SITE (char const *args_)
 		bool error;
 
 		{
-#ifndef __NDS__
 			auto const lock = m_config.lockGuard ();
-#endif
 			error = !m_config.save (FTPDCONFIG);
 		}
 
@@ -3813,9 +3787,7 @@ void FtpSession::USER (char const *args_)
 	std::string pass;
 
 	{
-#ifndef __NDS__
 		auto const lock = m_config.lockGuard ();
-#endif
 		user = m_config.user ();
 		pass = m_config.pass ();
 	}

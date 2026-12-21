@@ -122,7 +122,6 @@ public:
 	/// \param size_ Buffer size
 	bool setSendBufferSize (std::size_t size_);
 
-#ifndef __NDS__
 	/// \brief Join multicast group
 	/// \param addr_ Multicast group address
 	/// \param iface_ Interface address
@@ -132,7 +131,6 @@ public:
 	/// \param addr_ Multicast group address
 	/// \param iface_ Interface address
 	bool dropMulticastGroup (SockAddr const &addr_, SockAddr const &iface_);
-#endif
 
 	/// \brief Read data
 	/// \param buffer_ Output buffer
