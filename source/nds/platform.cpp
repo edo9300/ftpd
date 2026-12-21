@@ -146,8 +146,13 @@ bool platform::init ()
 
 std::string const &platform::hostname ()
 {
-	static std::string const hostname = "nintendods-ftpd";
-	return hostname;
+	static std::string const hostname_ds = "nds-ftpd";
+	static std::string const hostname_dsi = "ndsi-ftpd";
+
+	if (isDSiMode())
+		return hostname_dsi;
+	else
+		return hostname_ds;
 }
 
 bool platform::loop ()
