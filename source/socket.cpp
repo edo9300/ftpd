@@ -185,7 +185,7 @@ bool Socket::setLinger (bool const enable_, std::chrono::seconds const time_)
 
 bool Socket::setNonBlocking (bool const nonBlocking_)
 {
-#ifdef __NDS__
+#if 0 // This used to be needed in NDS
 	unsigned long enable = nonBlocking_;
 
 	auto const rc = ::ioctl (m_fd, FIONBIO, &enable);
